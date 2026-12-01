@@ -54,7 +54,7 @@ jobs:
         python -m pip install -v .[tests]
 
     - name: Restore testdata cache
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@v6
       with:
         path: tests/testdata
         key: testdata-${{ needs.fetch-testdata.outputs.testdata-key }}
@@ -62,7 +62,7 @@ jobs:
 
     - name: Restore table data cache
       id: cache-tables
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@v6
       with:
         path: ionfrac_tables
         key: ionfrac-${{ needs.fetch-tables.outputs.ionfrac-key }}
