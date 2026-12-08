@@ -381,6 +381,104 @@ def test_temperature_derivation(ramses_file):
                                                                    29197.349569])
 
 
+_rt_output = "testdata/ramses/ramses_new_format_cosmo_with_ahf_output_00110"
+_rt_ionisation_blocks = {'xHI': 'scalar_08', 'xHII': 'scalar_09', 'xHeII': 'scalar_10', 'xHeIII': 'scalar_11'}
+
+
+def _set_ionisation(f, x_hi, x_hii, x_heii, x_heiii):
+    for name, value in zip(_rt_ionisation_blocks.values(), (x_hi, x_hii, x_heii, x_heiii)):
+        f.g[name][:] = value
+
+
+def test_rt_mu_and_temperature_from_ionisation_fractions():
+    """RAMSES-RT outputs give mu and temp from the ionisation fractions, as RAMSES-RT itself does"""
+    f = pynbody.load(_rt_output)
+    assert f._rt_ionisation_blocks == _rt_ionisation_blocks
+    x_hi, x_hii, x_heii, x_heiii = (np.asarray(f.g[name]) for name in _rt_ionisation_blocks.values())
+    expected_mu = 1. / (0.76 * (0.5 + 0.5 * x_hi + 1.5 * x_hii) + 0.25 * 0.24 * (1. + x_heii + 2. * x_heiii))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="No ionization fractions found")
+        npt.assert_allclose(f.g['mu'], expected_mu, rtol=1e-12)
+        expected_temp = ((f.g["p"] / f.g["rho"]) * (pynbody.array.SimArray(expected_mu, "1") * pynbody.units.m_p
+                                                     / pynbody.units.k)).in_units("K")
+        npt.assert_allclose(f.g['temp'], expected_temp, rtol=1e-12)
+    assert f.g['temp'].units == "K"
+    npt.assert_allclose(f.g['mu'][:4], [0.588236677, 0.5882710807, 0.5882516319, 0.5882789464], rtol=1e-8)
+    npt.assert_allclose(f.g['temp'][:4], [709003.4317415642, 2248.8219524072, 824.314635207, 2579.134455742],
+                        rtol=1e-8)
+
+
+@pytest.mark.parametrize("fractions, expected_mu", [
+    ((0., 0., 0., 0.), 1. / (0.76 * 0.5 + 0.06)),  # molecular hydrogen, neutral helium
+    ((1., 0., 0., 0.), 1. / (0.76 + 0.06)),  # atomic hydrogen, neutral helium
+    ((0., 1., 1., 0.), 1. / (0.76 * 2 + 0.06 * 2)),  # singly ionised helium
+    ((0., 1., 0., 1.), 1. / (0.76 * 2 + 0.06 * 3)),  # fully ionised
+], ids=["molecular", "atomic", "HeII", "ionised"])
+def test_rt_mu_for_each_ionisation_state(fractions, expected_mu):
+    f = pynbody.load(_rt_output)
+    _set_ionisation(f, *fractions)
+    npt.assert_allclose(f.g['mu'], expected_mu, rtol=1e-12)
+
+
+def test_rt_mu_without_h2_tracking():
+    """Without H2, all hydrogen that is not ionised is atomic"""
+    f = pynbody.load(_rt_output)
+    _set_ionisation(f, 0., 0.25, 0.5, 0.)
+    f._rt_ionisation_blocks = {k: v for k, v in _rt_ionisation_blocks.items() if k != 'xHI'}
+    npt.assert_allclose(f.g['mu'], 1. / (0.76 * 1.25 + 0.06 * 1.5), rtol=1e-12)
+
+
+@pytest.mark.parametrize("option", ["is_kIR_T", "is_mu_H2"])
+def test_rt_mu_moves_towards_molecular_at_low_temperature(option):
+    """With is_kIR_T or is_mu_H2, RAMSES-RT moves mu towards 2.33 below its dissociation temperature (1000 K)"""
+    f = pynbody.load(_rt_output)
+    plain = np.asarray(f.g['mu']).copy()
+    f = pynbody.load(_rt_output)
+    f._namelist[option] = True
+    t_over_mu = np.asarray(((f.g['p'] / f.g['rho']) * (pynbody.units.m_p / pynbody.units.k)).in_units("K"))
+    npt.assert_allclose(f.g['mu'], plain + np.exp(-(t_over_mu / 1e3) ** 2) * (2.33 - plain), rtol=1e-12)
+    cold = t_over_mu < 1e3
+    assert cold.any() and (np.asarray(f.g['mu'])[cold] > plain[cold]).all()
+
+
+@pytest.mark.parametrize("namelist, num_ions, expected", [
+    ({}, 1, ['xHII']), ({}, 2, ['xHI', 'xHII']), ({}, 3, ['xHII', 'xHeII', 'xHeIII']),
+    ({}, 4, ['xHI', 'xHII', 'xHeII', 'xHeIII']),
+    ({'isH2': True, 'isHe': True}, 4, ['xHI', 'xHII', 'xHeII', 'xHeIII']),
+    ({'ISH2': False}, 3, ['xHII', 'xHeII', 'xHeIII']),  # (Fortran names are case-insensitive; isHe defaults to true)
+    ({'isH2': True, 'isHe': False}, 2, ['xHI', 'xHII']),
+    ({'isH2': False}, 4, None),  # fractions not filling the ionisation variables, as in other chemistry
+    ({}, 5, None), ({'isH2': 'yes'}, 4, None),
+])
+def test_rt_ionisation_fractions_are_identified(namelist, num_ions, expected):
+    f = pynbody.load(_rt_output)
+    f._namelist = namelist
+    f._info['nIons'] = num_ions
+    blocks = f._find_ionisation_blocks()
+    if expected is None:
+        assert blocks is None
+    else:
+        assert blocks == dict(zip(expected, f._hydro_blocks[14:14 + num_ions]))
+
+
+def test_rt_ionisation_fractions_must_be_hydro_variables():
+    f = pynbody.load(_rt_output)
+    f._info['iIons'] = 17  # (would run past the last hydro variable)
+    assert f._find_ionisation_blocks() is None
+    del f._info['iIons']
+    assert f._find_ionisation_blocks() is None
+
+
+@pytest.mark.filterwarnings("ignore:No ionization fractions found, assuming.*:UserWarning")
+def test_rt_output_without_identified_fractions_uses_temperature_threshold():
+    """Where the ionisation fractions cannot be found (here, an old file descriptor pynbody does not read), mu and
+    temp are as before"""
+    f = pynbody.load("testdata/ramses/ramses_rt_partial_output_00002", cpus=[1, 2, 3])
+    assert f._rt_ionisation_blocks is None
+    from pynbody import derived
+    npt.assert_array_equal(f.g['mu'], derived.mu(f.g))
+
+
 def test_family_array(ramses_file):
     ramses_file.dm['mass']
     assert "mass" in ramses_file.family_keys()
