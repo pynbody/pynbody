@@ -300,6 +300,7 @@ class RamsesSnap(SimSnap):
     def _load_rt_infofile(self):
         self._rt_blocks = []
         self._rt_blocks_3d = set()
+        self._rt_ionisation_blocks = None
         try:
             with open(os.path.join(self._filename, f"info_rt_{self._timestep_id}.txt")) as f:
                 lines = f.readlines()
@@ -316,6 +317,40 @@ class RamsesSnap(SimSnap):
 
         for block in self._rt_blocks:
             self._rt_blocks_3d.add(self._array_name_1D_to_ND(block) or block)
+
+        self._rt_ionisation_blocks = self._find_ionisation_blocks()
+
+    def _find_ionisation_blocks(self):
+        """Find which hydro variables hold the ionisation fractions tracked by RAMSES-RT.
+
+        RAMSES-RT stores nIons fractions as hydro variables, starting at number iIons (both given in the info_rt
+        file). In order, they are the fraction of hydrogen in atomic form (xHI, only if H2 is tracked, with the
+        namelist option isH2), the fraction of hydrogen ionised (xHII) and, if helium is tracked (isHe), the
+        fractions of helium singly and doubly ionised (xHeII, xHeIII).
+
+        Returns a dictionary mapping those names to the names of the hydro blocks holding them, or None if they
+        cannot be identified: in particular, if the fractions tracked do not fill every ionisation variable, as
+        in variants of RAMSES with other chemistry."""
+        try:
+            first = int(self._info['iIons']) - 1
+            num_ions = int(self._info['nIons'])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+        if self._namelist:
+            namelist = {name.lower(): value for name, value in self._namelist.items()}
+            # (defaults as in RAMSES-RT)
+            is_h2, is_he = namelist.get('ish2', False), namelist.get('ishe', True)
+            if not (isinstance(is_h2, bool) and isinstance(is_he, bool)):
+                return None
+        else:
+            # without a namelist, each number of fractions corresponds to just one combination of options
+            is_h2, is_he = num_ions in (2, 4), num_ions in (3, 4)
+
+        names = ['xHI'] * is_h2 + ['xHII'] + ['xHeII', 'xHeIII'] * is_he
+        if len(names) != num_ions or first < 0 or first + num_ions > len(self._hydro_blocks):
+            return None
+        return dict(zip(names, self._hydro_blocks[first:first + num_ions]))
 
     def _load_info_from_specified_file(self, lines):
         for line in lines:
@@ -1261,6 +1296,52 @@ def mass(sim):
     return sim['rho'] * sim['smooth'] ** 3
 
 
+def _ionisation_mu(sim):
+    """The mean particle mass in units of the proton mass, from the ionisation fractions tracked by RAMSES-RT, or None
+    if they are not tracked (or cannot be identified; see :meth:`RamsesSnap._find_ionisation_blocks`).
+
+    This follows the calculation made by RAMSES-RT itself (getMu in rt/rt_cooling_module.f90): with hydrogen and
+    helium mass fractions X and Y (from the info_rt file), and metals neglected,
+
+    mu = 1 / (X (0.5 + 0.5 xHI + 1.5 xHII) + Y/4 (1 + xHeII + 2 xHeIII))
+
+    where hydrogen that is neither atomic nor ionised is molecular, and xHI = 1 - xHII if H2 is not tracked. If the
+    namelist options is_mu_H2 or is_kIR_T are set, mu is moved towards 2.33 (fully molecular gas) at low
+    temperatures, as RAMSES-RT does."""
+    snap = sim.ancestor
+    ions = getattr(snap, '_rt_ionisation_blocks', None)
+    if not ions:
+        return None
+
+    X, Y = float(snap._info['X_fraction']), float(snap._info['Y_fraction'])
+    x_hii = np.asarray(sim[ions['xHII']], dtype=np.float64)
+    x_hi = np.asarray(sim[ions['xHI']], dtype=np.float64) if 'xHI' in ions else 1.0 - x_hii
+    x_heii = np.asarray(sim[ions['xHeII']], dtype=np.float64) if 'xHeII' in ions else 0.0
+    x_heiii = np.asarray(sim[ions['xHeIII']], dtype=np.float64) if 'xHeIII' in ions else 0.0
+    mu = 1.0 / (X * (0.5 + 0.5 * x_hi + 1.5 * x_hii) + 0.25 * Y * (1.0 + x_heii + 2.0 * x_heiii))
+
+    namelist = {name.lower(): value for name, value in snap._namelist.items()}
+    if namelist.get('is_mu_h2') is True or namelist.get('is_kir_t') is True:
+        # (RAMSES-RT's dissociation temperature Tmu_dissoc, in K, applied to T/mu)
+        t_over_mu = np.asarray(((sim['p'] / sim['rho']) * (units.m_p / units.k)).in_units("K"))
+        mu = mu + np.exp(-(t_over_mu / 1.0e3) ** 2) * (2.33 - mu)
+
+    mu = mu.view(array.SimArray)
+    mu.units = units.Unit("1")
+    return mu
+
+
+@RamsesSnap.derived_array
+def mu(sim):
+    """Mean particle mass in units of the proton mass: from the ionisation fractions, for RAMSES-RT outputs that
+    track them, and otherwise as for other formats (see :func:`pynbody.derived.mu`)"""
+    result = _ionisation_mu(sim)
+    if result is None:
+        from ... import derived
+        result = derived.mu(sim)
+    return result
+
+
 @RamsesSnap.derived_array
 def temp(sim):
     """Gas temperature derived from pressure and density """
@@ -1268,6 +1349,11 @@ def temp(sim):
     # Has to be redefined and rederived here from Ramses native variables
     # to avoid running into circular dependencies with the traditional derived definition
     # Now uses the self-consistent molecular weight field from pynbody (issue 598)
+
+    ionisation_mu = _ionisation_mu(sim)
+    if ionisation_mu is not None:
+        # (mu does not depend on the temperature, so no iteration is needed)
+        return ((sim['p'] / sim['rho']) * (ionisation_mu * units.m_p / units.k)).in_units("K")
 
     from ...derived import mu
     mu_est = array.SimArray(np.ones(len(sim)), units="1")
