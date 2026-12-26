@@ -305,6 +305,38 @@ def test_derivative_of_registered_profile():
     assert p['d_mass_enc'].units == p['mass_enc'].units / p['dr'].units
 
 
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_vertical_profile_density(ndim):
+    """A uniform medium, extending above and below the plane, must have its true density at all heights"""
+    rho = 3.0  # Msol kpc^-3
+    z = (np.arange(40) + 0.5) * 0.1 - 2.0  # -2 < z < 2
+
+    # One particle at the centre of each of a set of equal-volume cells
+    if ndim == 3:
+        # cylinder with R < 10; cell boundaries include R=6 and R=8
+        R = np.sqrt((np.arange(25) + 0.5) * 4.0)
+        phi = (np.arange(16) + 0.5) * 2 * np.pi / 16
+        R, phi, z = (a.ravel() for a in np.meshgrid(R, phi, z))
+        pos = np.stack([R * np.cos(phi), R * np.sin(phi), z], axis=1)
+        volume = np.pi * 10.0**2 * 4.0
+        expected = rho
+    else:
+        # box with |x| < 10 and |y| < 1, so the edge-on column depth is 2 kpc
+        x = np.arange(20) + 0.5 - 10.0
+        y = (np.arange(4) + 0.5) * 0.5 - 1.0
+        pos = np.stack([a.ravel() for a in np.meshgrid(x, y, z)], axis=1)
+        volume = 20.0 * 2.0 * 4.0
+        expected = rho * 2.0
+
+    f = pynbody.new(star=len(pos))
+    f['pos'] = pynbody.array.SimArray(pos, 'kpc')
+    f['mass'] = pynbody.array.SimArray(np.full(len(pos), rho * volume / len(pos)), 'Msol')
+
+    p = pynbody.analysis.profile.VerticalProfile(f, 6.0, 8.0, 2.0, ndim=ndim, bins=np.linspace(0, 2, 11))
+
+    npt.assert_allclose(p['density'].view(np.ndarray), expected, rtol=1e-6)
+
+
 class _BrokenDerivationSnap(pynbody.snapshot.simsnap.SimSnap):
     pass
 
