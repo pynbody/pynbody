@@ -982,13 +982,15 @@ class VerticalProfile(Profile):
 
         dr = self.rmax - self.rmin
 
+        # Bins are in |z|, so each one covers two slabs, above and below the plane. In the edge-on
+        # projection (ndim=2), particles are additionally selected on both sides of x=0.
         if self.ndim == 2:
-            self._binsize = (
+            self._binsize = 4 * (
                 self['bin_edges'][1:] - self['bin_edges'][:-1]) * dr
         else:
             area = array.SimArray(
                 np.pi * (self.rmax ** 2 - self.rmin ** 2), "kpc^2")
-            self._binsize = (
+            self._binsize = 2 * (
                 self['bin_edges'][1:] - self['bin_edges'][:-1]) * area
 
 
