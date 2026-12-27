@@ -922,10 +922,38 @@ class InclinedProfile(Profile):
 
 class VerticalProfile(Profile):
     """A profile class that uses the absolute value of the z coordinate for binning instead of a radial coordinate.
+
+    The disc is assumed to lie in the xy plane (see e.g. :func:`pynbody.analysis.angmom.faceon`). Particles are
+    binned in :math:`|z|`, so that each bin collects particles from both above and below the plane.
+
+    .. versionchanged:: 2.9.0
+
+      The ``density`` (and therefore the ``sb`` surface brightness) of a vertical profile is now correctly normalised.
+      Because each :math:`|z|` bin collects particles from both sides of the plane, it spans two slabs of
+      thickness :math:`\\Delta z`, but previously only one was included in the bin volume. With ``ndim=3``, densities
+      were consequently overestimated by a factor 2. With ``ndim=2``, particles are additionally selected on both
+      sides of :math:`x=0`, and the surface densities were overestimated by a factor 4 (so that ``sb`` was
+      :math:`2.5 \\log_{10} 4 \\approx 1.5` mag/arcsec\\ :sup:`2` too bright). The shape of the profile, and
+      therefore any scale height fitted to it, is unaffected.
+
+      At the same time, the units of the bin volumes/areas were fixed. Previously the area of the annulus was
+      always assumed to be in kpc\\ :sup:`2`, so that ``rmin`` and ``rmax`` given in other units (e.g. ``'3000 pc'``)
+      gave wrong densities, and with ``ndim=2`` and numerical ``rmin``, ``rmax`` the density was given in units of
+      mass/length instead of mass/length\\ :sup:`2`. ``rmin``, ``rmax`` and ``zmax`` are now converted into the units
+      of the snapshot's positions, or taken to be in those units if they are numbers.
     """
 
     def _calculate_x(self, sim):
         return array.SimArray(np.abs(sim['z']), sim['z'].units)
+
+    @staticmethod
+    def _in_pos_units(sim, value):
+        """Convert a length given as a number, string or unit into a float in the units of sim['pos']"""
+        if isinstance(value, str):
+            value = units.Unit(value)
+        if units.is_unit_like(value):
+            return float(value.in_units(sim['pos'].units, **sim['pos'].conversion_context()))
+        return float(value)
 
     def __init__(self, sim, rmin, rmax, zmax, load_from_file=False, ndim=3, type='lin', **kwargs):
         """Creates a profile object that uses the absolute value of the z-coordinate for binning.
@@ -937,31 +965,33 @@ class VerticalProfile(Profile):
             The snapshot to make a profile from.
 
         rmin : str, float or pynbody.units.Unit
-            Minimum radius for particle selection.
+            Minimum radius for particle selection. If a number, it is taken to be in the units of the snapshot's
+            positions. With ``ndim=2``, this is the minimum value of :math:`|x|`.
 
         rmax : str, float or pynbody.units.Unit
-            Maximum radius for particle selection.
+            Maximum radius for particle selection. If a number, it is taken to be in the units of the snapshot's
+            positions. With ``ndim=2``, this is the maximum value of :math:`|x|`.
 
         zmax : str, float or pynbody.units.Unit
-            Maximum height to consider (the upper edge of the binning range)
+            Maximum height for particle selection. If a number, it is taken to be in the units of the snapshot's
+            positions.
 
         ndim : int, optional
-            If ndim=2, an edge-on projected profile is produced, i.e. density is in units of mass/length^2.
-            If ndim=3 (default) a volume profile is made, i.e. density is in units of mass/length^3.
+            If ndim=3 (default) a volume profile is made from the particles in the cylindrical annulus
+            ``rmin`` < R < ``rmax``, i.e. ``density`` is the mean density (mass/length\\ :sup:`3`) at height
+            :math:`|z|` within the annulus. If ndim=2, an edge-on profile is made, projecting along the y axis, from
+            the particles in the two strips ``rmin`` < :math:`|x|` < ``rmax``, i.e. ``density`` is the mean surface
+            density (mass/length\\ :sup:`2`) seen edge-on at height :math:`|z|` within the strips.
 
         type : str, optional
             The type of binning to use. Can be 'lin' (default), 'log', or 'equaln'.
 
         """
-        if isinstance(rmin, str):
-            rmin = units.Unit(rmin)
-        if isinstance(rmax, str):
-            rmax = units.Unit(rmax)
-        if isinstance(zmax, str):
-            zmax = units.Unit(zmax)
+        rmin, rmax, zmax = (self._in_pos_units(sim, v) for v in (rmin, rmax, zmax))
         self.rmin = rmin
         self.rmax = rmax
         self.zmax = zmax
+        self._pos_units = sim['pos'].units
 
         # create a snapshot that only includes the section of disk we're
         # interested in
@@ -980,16 +1010,16 @@ class VerticalProfile(Profile):
     def _setup_bins(self):
         Profile._setup_bins(self)
 
-        dr = self.rmax - self.rmin
+        # Each bin in |z| covers two slabs, above and below the plane
+        dz = 2 * (self['bin_edges'][1:] - self['bin_edges'][:-1])
 
         if self.ndim == 2:
-            self._binsize = (
-                self['bin_edges'][1:] - self['bin_edges'][:-1]) * dr
+            # Edge-on projection: particles are selected in two strips, either side of x=0
+            dx = array.SimArray(2 * (self.rmax - self.rmin), self._pos_units)
+            self._binsize = dz * dx
         else:
-            area = array.SimArray(
-                np.pi * (self.rmax ** 2 - self.rmin ** 2), "kpc^2")
-            self._binsize = (
-                self['bin_edges'][1:] - self['bin_edges'][:-1]) * area
+            area = array.SimArray(np.pi * (self.rmax ** 2 - self.rmin ** 2), self._pos_units ** 2)
+            self._binsize = dz * area
 
 
 class QuantileProfile(Profile):
