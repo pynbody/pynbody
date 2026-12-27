@@ -305,6 +305,59 @@ def test_derivative_of_registered_profile():
     assert p['d_mass_enc'].units == p['mass_enc'].units / p['dr'].units
 
 
+def _uniform_lattice_for_vertical_profile(ndim, rho, pos_units):
+    """A lattice of equal-mass particles representing a uniform medium of density rho (Msol kpc^-3) with |z| < 2 kpc
+
+    Particles sit at the centres of equal-volume cells, whose boundaries include the selection boundaries
+    used below (6 and 8 kpc), so that densities come out exact. Returns the snapshot and the expected value of
+    the VerticalProfile density in Msol kpc^-ndim."""
+    z = (np.arange(40) + 0.5) * 0.1 - 2.0
+    if ndim == 3:
+        # cylinder with R < 10 kpc, made of rings of equal area
+        R = np.sqrt((np.arange(25) + 0.5) * 4.0)
+        phi = (np.arange(16) + 0.5) * 2 * np.pi / 16
+        R, phi, z = (a.ravel() for a in np.meshgrid(R, phi, z))
+        pos = np.stack([R * np.cos(phi), R * np.sin(phi), z], axis=1)
+        volume = np.pi * 10.0 ** 2 * 4.0
+        expected = rho
+    else:
+        # box with |x| < 10 kpc and |y| < 1 kpc, so that the edge-on column has depth 2 kpc
+        x = np.arange(20) + 0.5 - 10.0
+        y = (np.arange(4) + 0.5) * 0.5 - 1.0
+        pos = np.stack([a.ravel() for a in np.meshgrid(x, y, z)], axis=1)
+        volume = 20.0 * 2.0 * 4.0
+        expected = rho * 2.0
+
+    f = pynbody.new(star=len(pos))
+    f['pos'] = pynbody.array.SimArray(pos, 'kpc').in_units(pos_units)
+    f['mass'] = pynbody.array.SimArray(np.full(len(pos), rho * volume / len(pos)), 'Msol')
+    return f, expected
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("pos_units", ["kpc", "pc"])
+@pytest.mark.parametrize("limits", ["number", "kpc_string", "pc_string", "unit"])
+def test_vertical_profile_density(ndim, pos_units, limits):
+    """VerticalProfile must recover the density of a uniform medium, whatever units its limits are given in"""
+    rho = 3.0
+    f, expected = _uniform_lattice_for_vertical_profile(ndim, rho, pos_units)
+
+    to_sim_units = pynbody.units.Unit('kpc').ratio(pos_units)
+    rmin, rmax, zmax = {
+        "number": (6.0 * to_sim_units, 8.0 * to_sim_units, 2.0 * to_sim_units),
+        "kpc_string": ('6 kpc', '8 kpc', '2 kpc'),
+        "pc_string": ('6000 pc', '8000 pc', '2000 pc'),
+        "unit": (pynbody.units.Unit('6 kpc'), pynbody.units.Unit('8 kpc'), pynbody.units.Unit('2 kpc')),
+    }[limits]
+
+    p = pynbody.analysis.profile.VerticalProfile(f, rmin, rmax, zmax, ndim=ndim,
+                                                 bins=np.linspace(0, 2, 11) * to_sim_units)
+
+    assert p['n'].sum() > 0
+    density = p['density'].in_units(f'Msol kpc^-{ndim}')
+    npt.assert_allclose(density.view(np.ndarray), expected, rtol=1e-6)
+
+
 class _BrokenDerivationSnap(pynbody.snapshot.simsnap.SimSnap):
     pass
 
