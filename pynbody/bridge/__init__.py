@@ -469,10 +469,13 @@ class OrderBridge(AbstractBridge):
             all_iords_in_target_simulation = all_iords_in_target_simulation[iord_map_to]
             selected_iords_in_source_simulation = selected_iords_in_source_simulation[iord_map_from]
         output_index, found_match = _bridge.bridge(all_iords_in_target_simulation, selected_iords_in_source_simulation)
+        output_index = output_index[found_match]
         if not self.monotonic:
-            output_index = iord_map_to[output_index[np.argsort(iord_map_from)][found_match]]
-        else:
-            output_index = output_index[found_match]
+            # The match mask is in sorted ID order. Keep the same entries in
+            # both arrays before restoring the original source order.
+            source_order = np.argsort(iord_map_from[found_match])
+            output_index = output_index[source_order]
+            output_index = iord_map_to[output_index]
         return output_index
 
 
