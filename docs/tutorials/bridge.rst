@@ -15,6 +15,15 @@ of particles in one snapshot will trace these particles back (or
 forward) to the second snapshot. Constructing bridges is also very straight-forward
 in most cases.
 
+.. versionchanged:: 2.9.0
+
+    Correction to particle tracing and halo matching
+
+    Earlier versions could silently return incorrect particles from a bridge when the particle IDs being traced
+    were not in ascending order *and* some of them were absent from the other snapshot.
+    Halo matching (which is built on top of this particle matching) can also be affected. 
+    
+
 Basic usage
 ------------
 

@@ -43,9 +43,9 @@ def bridge(npc.ndarray[integral_1, ndim=1] iord_to,
     output_index = np.empty(length,dtype=np.int64)
     for i in range(length) :
         i_from = iord_from[i]
-        while i_from>iord_to[i_to] and i_to<length_to :
+        while i_to < length_to and i_from > iord_to[i_to]:
             i_to+=1
-        if i_from==iord_to[i_to] :
+        if i_to < length_to and i_from == iord_to[i_to]:
             output_index[i] = i_to
             found_match[i] = 1 # true
         else:

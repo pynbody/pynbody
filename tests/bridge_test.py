@@ -81,6 +81,33 @@ def test_nonmonotonic_incomplete_bridge():
     assert (b(f1[:5])['iord']==np.array([0,1,2,4])).all()
 
 
+def test_unsorted_source_with_missing_particle():
+    f1 = pynbody.new(dm=4)
+    f2 = pynbody.new(dm=4)
+    f1['iord'] = np.array([1, 3, 2, 4])
+    f2['iord'] = np.array([0, 1, 3, 4])
+    b = pynbody.bridge.OrderBridge(f1, f2, monotonic=False)
+
+    # ID 2 is missing. ID 3 must still be matched in its original position.
+    np.testing.assert_array_equal(b(f1)['iord'], [1, 3, 4])
+    np.testing.assert_array_equal(b(f1[[1, 0, 1, 2, 3]])['iord'], [3, 1, 3, 4])
+    f1['grp'] = np.array([10, 20, 20, 10])
+    f2['grp'] = np.array([3, 5, 7, 5])
+    assert b.match_halos(f1.halos(), f2.halos()) == {10: 5, 20: 7}
+
+
+@pytest.mark.parametrize('monotonic', [True, False])
+@pytest.mark.parametrize('target, expected', [([], []), ([1, 2], [1, 2])])
+def test_bridge_past_last_target(monotonic, target, expected):
+    f1 = pynbody.new(dm=4)
+    f2 = pynbody.new(dm=len(target))
+    f1['iord'] = np.array([1, 2, 3, 4])
+    f2['iord'] = np.array(target, dtype=int)
+    b = pynbody.bridge.OrderBridge(f1, f2, monotonic=monotonic)
+
+    np.testing.assert_array_equal(b(f1)['iord'], expected)
+
+
 def test_monotonic_incomplete_bridge():
     # Test the monotonic bridge where not all the particles are shared
     f1 = pynbody.new(dm=10)

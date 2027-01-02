@@ -66,6 +66,12 @@ class AbstractBridge(abc.ABC):
         default -1. This is determined by the given threshold fraction of particles in common (specified by
         ``threshold``, default 50%)
 
+        .. versionchanged:: 2.9.0
+
+            Fixed incorrect particle counts, and hence potentially missing or spurious halo matches, when using an
+            :class:`OrderBridge` with ``monotonic=False`` between snapshots that do not contain identical sets of
+            particles. See :class:`OrderBridge` for details.
+
         Parameters
         ----------
 
@@ -132,6 +138,12 @@ class AbstractBridge(abc.ABC):
         """Given halo catalogues, return possible matches within the second catalogue for each halo in the first.
 
         For details about the parameters to this function, see the documentation for :func:`match_catalog`.
+
+        .. versionchanged:: 2.9.0
+
+            Fixed incorrect particle counts, and hence potentially missing or spurious halo matches, when using an
+            :class:`OrderBridge` with ``monotonic=False`` between snapshots that do not contain identical sets of
+            particles. See :class:`OrderBridge` for details.
 
         Parameters
         ----------
@@ -201,6 +213,13 @@ class AbstractBridge(abc.ABC):
             to convert from halo indexes to halo numbers, you can use :meth:`~pynbody.halo.HaloCatalogue.number_mapper`
             attribute of :class:`~pynbody.halo.HaloCatalogue`. Alternatively, use the :func:`match_catalog` method
             which returns results in terms of halo numbers.
+
+        
+        .. versionchanged:: 2.9.0
+
+            Fixed incorrect particle counts, and hence potentially missing or spurious halo matches, when using an
+            :class:`OrderBridge` with ``monotonic=False`` between snapshots that do not contain identical sets of
+            particles. See :class:`OrderBridge` for details.
 
         Parameters
         ----------
@@ -382,6 +401,12 @@ class OrderBridge(AbstractBridge):
            The ``only_families`` parameter was added to allow bridging only between specific families. This is especially
            helpful where the order array is not defined for all families, such as in some RAMSES simulations.
 
+        .. versionchanged:: 2.9.0
+
+            Fixed incorrect results with ``monotonic=False`` when the IDs being mapped were not in ascending order and
+            some were absent from the other end of the bridge. Previously, some shared particles were silently omitted and
+            the particle with the lowest ID at the other end was returned in their place.
+
 
         Parameters
         ----------
@@ -469,10 +494,13 @@ class OrderBridge(AbstractBridge):
             all_iords_in_target_simulation = all_iords_in_target_simulation[iord_map_to]
             selected_iords_in_source_simulation = selected_iords_in_source_simulation[iord_map_from]
         output_index, found_match = _bridge.bridge(all_iords_in_target_simulation, selected_iords_in_source_simulation)
+        output_index = output_index[found_match]
         if not self.monotonic:
-            output_index = iord_map_to[output_index[np.argsort(iord_map_from)][found_match]]
-        else:
-            output_index = output_index[found_match]
+            # The match mask is in sorted ID order. Keep the same entries in
+            # both arrays before restoring the original source order.
+            source_order = np.argsort(iord_map_from[found_match])
+            output_index = output_index[source_order]
+            output_index = iord_map_to[output_index]
         return output_index
 
 
