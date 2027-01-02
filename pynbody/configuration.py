@@ -16,7 +16,7 @@ def _get_config_parser_with_defaults():
     config_parser = configparser.ConfigParser()
     config_parser.optionxform = str
     config_parser.read(
-        os.path.join(os.path.dirname(__file__), "default_config.ini"))
+        os.path.join(os.path.dirname(__file__), "default_config.ini"), encoding="utf-8")
     return config_parser
 
 def _merge_defaults_for_problematic_keys(config_parser):
